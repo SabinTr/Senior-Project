@@ -23,8 +23,8 @@ import numpy as np
 WORK_SIZE = (320, 240)   # checks a smaller copy of the picture (fast on the Pi)
 FLOOR_TOP = 0.45         # only looks below this height of the picture (above it: far away,
                          # walls, furniture)
-PATH = (0.25, 0.75)      # roam_and_orbit.py passes its OBJECT_PATH and OBJECT_STOP_ROW;
-STOP_ROW = 0.84          # these are the same values, for using this file on its own
+PATH = (0.25, 0.75)      # roam_and_orbit.py passes its OBJECT_PATH and FLOOR_STOP_ROW;
+STOP_ROW = 0.95          # these are the same values, for using this file on its own
 DIFFERENT = 40           # how different from the bare floor a spot must be (bare tiles ~250
                          # bright, joints ~180-200, the black cable ~26; on saved pictures the
                          # bare floor stayed under 40 in the path, the cable and a shadow didn't)

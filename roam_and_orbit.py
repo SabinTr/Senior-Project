@@ -141,6 +141,10 @@ OBJECT_STOP_ROW = 0.84        # "close" = object's bottom edge below this height
                               # user's tests with a bottle: 70 cm = 0.74, 50 cm = 0.84, 40 cm = 0.96,
                               # 30 cm = 0.98, touching = not seen. 0.95 (= 40 cm) hit the book: the
                               # robot rolls on while YOLO checks, so it reacts at 50 cm and stops ~30.
+FLOOR_STOP_ROW = 0.95         # the same for the floor check (floor_check.py, Gemini run). It checks
+                              # every picture with no delay, so it can wait longer: at 0.84 it stopped
+                              # ~1 tile before the keys (user, 2026-11-28). 0.95 = ~40 cm; the camera
+                              # sees nothing closer than ~30 cm (0.98).
 # Big furniture and people are handled like walls (U-turn), not as objects to find:
 NOT_OBJECTS = {"person", "chair", "couch", "bed", "dining table", "refrigerator", "tv",
                "oven", "sink", "toilet", "microwave", "bench"}
@@ -981,7 +985,7 @@ def floor_test(robot):
     if not pictures:
         print("The camera gave no pictures.")
         return
-    floor = FloorCheck(OBJECT_PATH, OBJECT_STOP_ROW)
+    floor = FloorCheck(OBJECT_PATH, FLOOR_STOP_ROW)
     already = floor.learn(pictures)
     print(f"Floor learned: brightness {floor.floor[0]:.0f} (0-255).")
     if already:
@@ -995,7 +999,7 @@ def floor_test(robot):
         if frame is None:
             continue
         found = floor.check(frame)
-        print("\n".join(describe(found, OBJECT_STOP_ROW)))
+        print("\n".join(describe(found, FLOOR_STOP_ROW)))
         img = floor.draw(frame, found)
         cv2.imwrite(snapshot, img)
         if show:
@@ -1003,6 +1007,61 @@ def floor_test(robot):
             if cv2.waitKey(1) & 0xFF == ord("q"):
                 break
         time.sleep(0.5)
+
+
+def floor_lane_test(robot):
+    """ONE lane driven like a real one (same speed, same tile steering, same sensor stop as
+    simple_sweep), plus the floor check on the pictures the steering already takes: it stops
+    as soon as something is CLOSE in the path. No U-turn, no YOLO, no Gemini.
+    Saves floor_stop.jpg = the last picture, with what the floor check saw in red."""
+    from floor_check import FloorCheck, describe
+    if robot.tiles is None:
+        print("No camera.")
+        return
+    input("Robot along a tile joint, NOTHING on the floor in front (about 2 m). Press Enter...")
+    robot.tiles.calibrate_straight()
+    pictures = []
+    for _ in range(5):
+        robot.tiles.angle()                     # takes a fresh picture
+        if robot.tiles.last_frame is not None:
+            pictures.append(robot.tiles.last_frame)
+        time.sleep(0.2)
+    if not pictures:
+        print("The camera gave no pictures.")
+        return
+    floor = FloorCheck(OBJECT_PATH, FLOOR_STOP_ROW)
+    if floor.learn(pictures):
+        print("(It already sees something in the path - wasn't the floor bare?)")
+    print(f"Floor learned: brightness {floor.floor[0]:.0f} (0-255).")
+    input("Now put the keys in its path (1.5-2 m ahead) - or nothing. Stand aside.\n"
+          "Press Enter to drive...")
+    robot.readings = []                         # fresh steering, like every lane
+    close, frame, steps = [], None, 0
+    start = time.time()
+    while not (robot.distance_cm() <= DETECT_CM and robot.distance_cm() <= DETECT_CM):
+        robot.move(forward=DRIVE_SPEED, turn_right=robot.steer())
+        steps += 1
+        frame = robot.tiles.last_frame          # the picture steer() just took
+        if frame is not None:
+            close = [o for o in floor.check(frame) if o["bottom"] >= FLOOR_STOP_ROW]
+            if close:
+                break
+    robot.stop()
+    took = time.time() - start
+    if close:
+        print("floor check: something close in the path - stopped")
+        print("\n".join(describe(close, FLOOR_STOP_ROW)))
+    else:
+        print(f"sensor: something closer than {DETECT_CM} cm - stopped")
+        if frame is not None:                   # what the floor check saw at that moment
+            print("  floor check on the last picture:")
+            print("\n".join(describe(floor.check(frame), FLOOR_STOP_ROW)))
+    print(f"Drove {took:.1f} s ({steps / max(took, 0.01):.1f} steering steps per second).")
+    if frame is not None:
+        snapshot = os.path.join(os.path.dirname(os.path.abspath(__file__)), "floor_stop.jpg")
+        cv2.imwrite(snapshot, floor.draw(frame, close or floor.check(frame)))
+        print(f"Saved {snapshot}")
+    print("Did it stop BEFORE the keys (how far)? Did it stay straight along the tile joint?")
 
 
 def uturn_test(robot):
@@ -1155,6 +1214,8 @@ def main():
             objects_test(robot)
         elif "--floor" in sys.argv:
             floor_test(robot)
+        elif "--floorlane" in sys.argv:
+            floor_lane_test(robot)
         else:
             load_learned_turns()
             simple_sweep(robot)      # only the confirmed straight driving + U-turn
