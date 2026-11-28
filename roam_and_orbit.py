@@ -962,6 +962,49 @@ def objects_test(robot):
         time.sleep(0.5)
 
 
+def floor_test(robot):
+    """Robot doesn't move, no YOLO, no Gemini. The floor check (floor_check.py): does the
+    camera see that SOMETHING is lying on the tiles in the path, also things YOLO doesn't
+    know (keys)? Learns the bare floor first. Saves floor_view.jpg (in VNC also shows it):
+    red = different from the floor, orange box = close (would stop), green = further away."""
+    from floor_check import FloorCheck, describe
+    if robot.tiles is None:
+        print("No camera.")
+        return
+    input("Nothing on the floor in front of the robot (about 1 m), then press Enter...")
+    pictures = []
+    for _ in range(5):
+        robot.tiles.angle()                     # takes a fresh picture
+        if robot.tiles.last_frame is not None:
+            pictures.append(robot.tiles.last_frame)
+        time.sleep(0.2)
+    if not pictures:
+        print("The camera gave no pictures.")
+        return
+    floor = FloorCheck(OBJECT_PATH, OBJECT_STOP_ROW)
+    already = floor.learn(pictures)
+    print(f"Floor learned: brightness {floor.floor[0]:.0f} (0-255).")
+    if already:
+        print("It already sees something in the path on the bare floor (see floor_view.jpg).")
+    show = bool(os.environ.get("DISPLAY"))
+    snapshot = os.path.join(os.path.dirname(os.path.abspath(__file__)), "floor_view.jpg")
+    print(f"Ctrl+C to stop. Now put things in front of it. Latest picture: {snapshot}")
+    while True:
+        robot.tiles.angle()
+        frame = robot.tiles.last_frame
+        if frame is None:
+            continue
+        found = floor.check(frame)
+        print("\n".join(describe(found, OBJECT_STOP_ROW)))
+        img = floor.draw(frame, found)
+        cv2.imwrite(snapshot, img)
+        if show:
+            cv2.imshow("floor check (q to quit)", img)
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                break
+        time.sleep(0.5)
+
+
 def uturn_test(robot):
     """Only the U-turn: 90 deg left -> 30 cm -> 90 deg left, then stop."""
     input("Robot lined up with the tiles, >= 70 cm free on its LEFT. Press Enter...")
@@ -1110,6 +1153,8 @@ def main():
             lines_test(robot)
         elif "--objects" in sys.argv:
             objects_test(robot)
+        elif "--floor" in sys.argv:
+            floor_test(robot)
         else:
             load_learned_turns()
             simple_sweep(robot)      # only the confirmed straight driving + U-turn
