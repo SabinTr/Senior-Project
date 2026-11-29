@@ -106,6 +106,15 @@ CLEAR_MARGIN_CM = 30      # "sees past it" = reading this much farther than befo
 LOST_CM = 80              # while circling, farther than this = object lost
 LANE_WIDTH_CM = 30        # distance between lanes (side-wall check before the U-turn step)
 LANE_STEP_CM = 35         # how far the U-turn step drives between the 2 turns (30 was too short)
+AROUND_SIDE_CM = 25       # going around an object (go_around, always on the LEFT - user,
+                          # 2026-11-29): how far to the side, and back to the line. 35 was "way
+                          # off"; by hand (drive_by_hand.py) the user needed 20 in 2 short drives.
+AROUND_PAST_CM = 30       # ...and how far forward past it. 80 went "a lot" too far (user,
+                          # 2026-11-30: "like 30 cm max"); the robot covers more than these cm say.
+AROUND_MAX_TILT = 15      # go_around: a tile reading bigger than this before a turn is ignored -
+                          # the robot just drove straight / straightened, it can't be that crooked.
+                          # In front of the bottle the first 90 deg left turn ended facing BACK
+                          # (user, 2026-11-29): probably the bottle's edges read as tile lines.
 SIDESTEP_CM = 30          # how far to move past an object after circling it
 SAFE_CM = 20              # never drive closer than this to anything in front
 EARLY_FRACTION = 0.7      # lane 2+: ignore "something in front" before 70% of lane 1's time...
@@ -522,6 +531,20 @@ def drive_forward_cm(robot, cm):
     return True
 
 
+def drive_forward_cm_no_tiles(robot, cm):
+    """Like drive_forward_cm (same time per cm, same sensor stop), but WITHOUT tile steering:
+    only the trained straight driving. Used for the first part of go_around (user, 2026-11-30)."""
+    end = time.time() + DRIVE_START_SECONDS + cm / FORWARD_CM_PER_SEC
+    while time.time() < end:
+        if robot.distance_cm() < SAFE_CM:
+            robot.stop()
+            return False
+        robot.move(forward=DRIVE_SPEED)
+    robot.stop()
+    time.sleep(0.2)
+    return True
+
+
 def is_narrow_object(robot, distance):
     """Turn a little left and right; if the sensor sees past it on either side, it's narrow.
     (A wall still reads about the same distance when the robot turns.)"""
@@ -567,6 +590,65 @@ def next_lane(robot, to_right):
     learn_from_turn(robot, angle)
     finish_turn(robot)
     return True
+
+
+def quarter_turn(robot, to_right):
+    """One 90 deg turn done like each turn of the U-turn (next_lane): corrected by what the
+    tiles show before it, checked and finished on the tiles after it. Unlike next_lane, a
+    reading over AROUND_MAX_TILT before the turn is ignored (picture saved: before_turn.jpg)."""
+    angle = 90 if to_right else -90
+    tilt = measure_tilt(robot)
+    print(f"  turn {'right' if to_right else 'left'}: tiles before it read "
+          + ("nothing" if tilt is None else f"{tilt:+.0f} deg"))
+    if tilt is not None and abs(tilt) > AROUND_MAX_TILT:
+        print("    can't be right - ignored (picture with the lines it saw: before_turn.jpg)")
+        if robot.tiles.last_frame is not None:
+            img = robot.tiles.last_frame.copy()
+            for x1, y1, x2, y2 in robot.tiles.last_lines:
+                cv2.line(img, (x1, y1), (x2, y2), (0, 0, 255), 2)
+            cv2.imwrite(os.path.join(os.path.dirname(os.path.abspath(__file__)), "before_turn.jpg"), img)
+        tilt = None
+    turn(robot, angle - (tilt or 0.0) / CAMERA_TILT_FACTOR)
+    learn_from_turn(robot, angle)
+    finish_turn(robot)
+
+
+def go_around(robot):
+    """Something that isn't the target is in front: go around it on the LEFT and end up
+    behind it, back in the same lane, facing the same way (user, 2026-11-29):
+        turn left, AROUND_SIDE_CM -> turn right (object on its right), AROUND_PAST_CM past it
+        -> turn right, AROUND_SIDE_CM back into the lane -> turn left (object behind it).
+    The sensor checks each way before driving it. Returns True when it's behind the object.
+    False = blocked: it is back in its lane facing the same way (if it could get there),
+    and the caller does the U-turn as before.
+    Turns 1-2 and the drives after them use ONLY the trained timing, not the tiles (user,
+    2026-11-30: near the object the tile search turned it wrong). From turn 3 (the last right
+    turn) on it uses the tiles again: turns 3-4 straighten on them, the drive back steers."""
+    print("  going around it on the left")
+    print("  1: turn left (trained, no tiles)")
+    turn(robot, -90)                               # facing left
+    if robot.distance_cm() < AROUND_SIDE_CM + SAFE_CM:
+        print("  left side blocked")
+        turn(robot, 90)                            # facing the lane's way again, in front of it
+        return False
+    if not drive_forward_cm_no_tiles(robot, AROUND_SIDE_CM):
+        print("  left side blocked while moving over")
+        turn(robot, 90)
+        return False
+    print("  2: turn right (trained, no tiles)")
+    turn(robot, 90)                                # the lane's way again, one lane to the left
+    past = (robot.distance_cm() >= AROUND_PAST_CM + SAFE_CM
+            and drive_forward_cm_no_tiles(robot, AROUND_PAST_CM))
+    if not past:
+        print("  blocked ahead on the left side - going back into the lane")
+    print("  3: turn right (tiles from here on)")
+    quarter_turn(robot, True)                      # facing the lane (to the right)
+    back = drive_forward_cm(robot, AROUND_SIDE_CM)
+    if not back:
+        print("  couldn't get all the way back into the lane")
+    print("  4: turn left (tiles)")
+    quarter_turn(robot, False)                     # the lane's way again
+    return past and back
 
 
 def finish_turn(robot):
@@ -1116,6 +1198,64 @@ def uturn_test(robot):
     print("Done. It should now face the OPPOSITE way, about 30 cm to the left of where it started.")
 
 
+def around_test(robot):
+    """Only the go-around (go_around): no YOLO, no floor check, no Gemini."""
+    input("Robot lined up with the tiles, a bottle ~45 cm in front of it in the middle,\n"
+          ">= 60 cm free on its LEFT and ~1.5 m free ahead on that side. Press Enter...")
+    if robot.tiles is not None:
+        robot.tiles.calibrate_straight()
+    if go_around(robot):
+        print("Done. The bottle should be BEHIND it now, and it should face the same way as "
+              "at the start, in the same line.")
+    else:
+        print("Blocked - in a real run it would do a U-turn here.")
+    robot.stop()
+
+
+def around_lane_test(robot):
+    """ONE lane driven like run 1 (same driving, same YOLO stop ~50 cm before an object,
+    same look standing still), but every object it stops at is gone around (go_around, on
+    the LEFT) and the lane goes on, until the wall. No target, no photo, no U-turn."""
+    if robot.tiles is None:
+        print("No camera.")
+        return
+    input("Robot lined up with the tiles, a bottle in its path 1-1.5 m ahead,\n"
+          ">= 60 cm free on the bottle's LEFT and ~1.5 m free beyond it. Press Enter...")
+    robot.tiles.calibrate_straight()
+    spotter = ObjectSpotter()
+    robot.readings = []                          # fresh steering, like every lane
+    arounds = 0
+    while True:
+        spotter.start_watching(robot.tiles)
+        while not (robot.distance_cm() <= DETECT_CM and robot.distance_cm() <= DETECT_CM):
+            robot.move(forward=DRIVE_SPEED, turn_right=robot.steer())
+            if spotter.found:
+                break                            # camera: something ahead - stop and look
+        robot.stop()
+        spotter.stop_watching()
+        seen = spotter.found
+        if seen:
+            print(f"  camera: {seen['name']} ahead - stopped to look")
+        target, other = spotter.target_ahead(robot)      # standing still: what is it?
+        # Not seen again standing still: still go around what it saw while driving. "Driving
+        # on" (run 1's rule) ran into the clear bottle, and the sensor then called it a wall
+        # (user, 2026-11-29). Going around a false sighting only costs time.
+        thing = target or other or seen
+        if thing:
+            if thing is seen and not (target or other):
+                print(f"  not seen again standing still - going around the {seen['name']} anyway")
+            else:
+                print(f"  {thing['name']} in the way - going around it")
+            if not go_around(robot):
+                print("  couldn't go around it - a real run would do a U-turn here. Stopped.")
+                return
+            arounds += 1
+            robot.readings = []                  # fresh steering after the turns
+            continue
+        print(f"  wall: end of the lane. Went around {arounds} object(s).")
+        return
+
+
 def turn90_test(robot):
     """One 90 deg LEFT turn + straightening with the tiles, nothing else."""
     input("Robot on the tiles, lined up with them, space around it. Press Enter...")
@@ -1260,6 +1400,12 @@ def main():
             gemini_test(robot)
         elif "--geminilane" in sys.argv:      # e.g. --geminilane --find keys
             floor_lane_test(robot, ask_gemini=True)
+        elif "--around" in sys.argv:
+            load_learned_turns()
+            around_test(robot)
+        elif "--aroundlane" in sys.argv:
+            load_learned_turns()
+            around_lane_test(robot)
         else:
             load_learned_turns()
             simple_sweep(robot)      # only the confirmed straight driving + U-turn
@@ -1267,7 +1413,14 @@ def main():
     except KeyboardInterrupt:
         print("\nStopped.")
     finally:
-        robot.stop()
+        # Ctrl+C during a turn: the wheels kept turning after "Stopped." until the user switched
+        # the robot off (2026-11-29). Ctrl+C can cut a motor command in half, and the board may
+        # then swallow the next one (the stop). So: no more Ctrl+C now, and stop 3 times.
+        for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+            signal.signal(sig, signal.SIG_IGN)
+        for _ in range(3):
+            robot.stop()
+            time.sleep(0.1)
         if robot.tiles is not None:
             robot.tiles.release()
 
