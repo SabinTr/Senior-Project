@@ -1009,15 +1009,21 @@ def floor_test(robot):
         time.sleep(0.5)
 
 
-def floor_lane_test(robot):
+def floor_lane_test(robot, ask_gemini=False):
     """ONE lane driven like a real one (same speed, same tile steering, same sensor stop as
     simple_sweep), plus the floor check on the pictures the steering already takes: it stops
-    as soon as something is CLOSE in the path. No U-turn, no YOLO, no Gemini.
-    Saves floor_stop.jpg = the last picture, with what the floor check saw in red."""
+    as soon as something is CLOSE in the path. No U-turn, no YOLO.
+    Saves floor_stop.jpg = the last picture, with what the floor check saw in red.
+    ask_gemini (--geminilane): when the floor check stopped it, that picture goes to Gemini
+    (FOUND / OTHER / NOTHING, saved as gemini_view.jpg). Only prints what run 2 would do."""
     from floor_check import FloorCheck, describe
     if robot.tiles is None:
         print("No camera.")
         return
+    gemini = None
+    if ask_gemini:
+        from gemini_check import GeminiCheck
+        gemini = GeminiCheck()                  # before driving: no key -> stops right here
     input("Robot along a tile joint, NOTHING on the floor in front (about 2 m). Press Enter...")
     robot.tiles.calibrate_straight()
     pictures = []
@@ -1061,7 +1067,41 @@ def floor_lane_test(robot):
         snapshot = os.path.join(os.path.dirname(os.path.abspath(__file__)), "floor_stop.jpg")
         cv2.imwrite(snapshot, floor.draw(frame, close or floor.check(frame)))
         print(f"Saved {snapshot}")
+    if gemini is not None and close:            # the clean picture, without the red marks
+        start = time.time()
+        answer, words = gemini.ask(frame, TARGET_OBJECT)
+        print(f"Gemini: {answer}  ({time.time() - start:.1f} s)")
+        print(f"  it said: {words}")
+        print("  run 2 would: " + {"FOUND": "send this photo - found!", "OTHER": "U-turn",
+                                   "NOTHING": "drive on"}.get(answer, "not know - ask again?"))
+        cv2.imwrite(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gemini_view.jpg"), frame)
     print("Did it stop BEFORE the keys (how far)? Did it stay straight along the tile joint?")
+
+
+def gemini_test(robot):
+    """Robot doesn't move, no YOLO, no floor check. Each Enter: one camera picture goes to
+    Gemini (gemini_check.py), which answers FOUND (the --find thing is in it) / OTHER
+    (something else in the way) / NOTHING (floor clear). Saves gemini_view.jpg = exactly the
+    picture Gemini got. Needs the key in this terminal (read -s GEMINI_API_KEY, export)."""
+    from gemini_check import GeminiCheck
+    if robot.tiles is None:
+        print("No camera.")
+        return
+    gemini = GeminiCheck()
+    snapshot = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gemini_view.jpg")
+    print(f"Looking for: {TARGET_OBJECT}. Ctrl+C to stop. Latest picture: {snapshot}")
+    while True:
+        input("\nPut something in front of the robot (or nothing), then press Enter...")
+        robot.tiles.angle()                     # takes a fresh picture
+        frame = robot.tiles.last_frame
+        if frame is None:
+            print("The camera gave no picture.")
+            continue
+        cv2.imwrite(snapshot, frame)
+        start = time.time()
+        answer, words = gemini.ask(frame, TARGET_OBJECT)
+        print(f"Gemini: {answer}  ({time.time() - start:.1f} s)")
+        print(f"  it said: {words}")
 
 
 def uturn_test(robot):
@@ -1216,6 +1256,10 @@ def main():
             floor_test(robot)
         elif "--floorlane" in sys.argv:
             floor_lane_test(robot)
+        elif "--gemini" in sys.argv:          # e.g. --gemini --find keys
+            gemini_test(robot)
+        elif "--geminilane" in sys.argv:      # e.g. --geminilane --find keys
+            floor_lane_test(robot, ask_gemini=True)
         else:
             load_learned_turns()
             simple_sweep(robot)      # only the confirmed straight driving + U-turn

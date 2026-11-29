@@ -5,7 +5,8 @@ How: at the start it learns what the bare floor looks like (with nothing on it).
 that, any spot in the path that is clearly DARKER or more COLOURFUL than the bare tiles is
 "something". Not counted:
   - brighter spots (light reflections on the tiles),
-  - thin lines (tile joints), less than THIN_PX wide in the small picture,
+  - thin lines (tile joints), less than THIN_PX wide in the small picture (upright ones = joints
+    along the path: less than THIN_UPRIGHT_PX),
   - tiny spots (dust, the marble pattern), less than MIN_AREA.
 Things almost the same colour as the tiles (a white sock) can be missed.
 
@@ -30,7 +31,13 @@ DIFFERENT = 40           # how different from the bare floor a spot must be (bar
                          # bare floor stayed under 40 in the path, the cable and a shadow didn't)
 THIN_PX = 5              # thinner than this (pixels in the 320 x 240 picture) is ignored:
                          # tile joints are ~2, keys ~8-11 at 50-70 cm
-MIN_AREA = 40            # smaller spots are ignored (pixels in the 320 x 240 picture)
+THIN_UPRIGHT_PX = 6      # the same for upright lines = joints running ALONG the path: they look
+                         # wider close to the robot. A dark one was 5 px wide at the bottom and
+                         # stopped the robot at once (joint_clean.jpg, 2026-11-28). 7 shrank
+                         # drawn keys at 50 cm too much.
+MIN_AREA = 100           # smaller spots are ignored (pixels in the 320 x 240 picture). Was 40:
+                         # a chipped tile (size 46) stopped the robot (crooked_clean.jpg,
+                         # 2026-11-28); false stops were 40-61, keys/cable 143+. 150 lost the cable.
 
 
 class FloorCheck:
@@ -39,7 +46,7 @@ class FloorCheck:
         self.stop_row = stop_row
         self.floor = None        # the bare floor's colour (L, a, b), learned
         self.last_mask = None    # spots different from the floor in the last check
-        self.kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (THIN_PX, THIN_PX))
+        self.kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (THIN_UPRIGHT_PX, THIN_PX))  # (w, h)
 
     def _lab(self, frame):
         """Smaller, slightly blurred copy of the floor part of the picture, in L*a*b* colours
